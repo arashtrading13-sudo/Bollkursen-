@@ -194,6 +194,15 @@
     cloud: 'Sparat på ditt konto.',
     err: 'Ingen kontakt. Bockarna sparas på enheten och skickas när det går.'
   };
+  const timeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('network timeout')), ms))]);
+  function cachedUser() {                       // senast inloggade, om servern inte svarar
+    try {
+      const k = 'sb-' + new URL(CFG.url).hostname.split('.')[0] + '-auth-token';
+      const x = JSON.parse(localStorage.getItem(k) || 'null');
+      const u = x && (x.user || (x.currentSession && x.currentSession.user));
+      return u && u.id ? u : null;
+    } catch (e) { return null; }
+  }
   const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function acctRow() {
     return sb && uid ? `<div class="acct"><span>${esc(email)}</span><button type="button" data-act="out">Logga ut</button></div>` : '';
@@ -253,7 +262,7 @@
     if (!uid || writing || !dirty) return;
     writing = true; dirty = false;
     try {
-      const { error } = await sb.from('progress').upsert({ user_id: uid, done: Object.assign({}, store), updated_at: new Date().toISOString() });
+      const { error } = await timeout(sb.from('progress').upsert({ user_id: uid, done: Object.assign({}, store), updated_at: new Date().toISOString() }), 10000);
       if (error) throw error;
       setState('cloud');
     } catch (e) {
@@ -270,7 +279,7 @@
   async function pull() {
     if (!uid || writing || dirty) return;
     try {
-      const { data, error } = await sb.from('progress').select('done').eq('user_id', uid).maybeSingle();
+      const { data, error } = await timeout(sb.from('progress').select('done').eq('user_id', uid).maybeSingle(), 10000);
       if (error) throw error;
       const remote = (data && data.done) || {};
       const before = JSON.stringify(store);
@@ -318,9 +327,13 @@
       else if (ev === 'SIGNED_IN' && s && s.user.id !== uid) setTimeout(() => enter(s), 0);
     });
     try {
-      const { data } = await sb.auth.getSession();
+      const { data } = await timeout(sb.auth.getSession(), 6000);
       if (data.session) { if (data.session.user.id !== uid) enter(data.session); } else if (!uid) login('in');
-    } catch (e) { login('in', 'Ingen kontakt. Kolla nätet och ladda om sidan.'); }
+    } catch (e) {
+      const u = cachedUser();
+      if (u && !uid) enter({ user: u });
+      else if (!uid) login('in', 'Ingen kontakt med servern. Prova igen om en stund.');
+    }
   }
 
   boot();
